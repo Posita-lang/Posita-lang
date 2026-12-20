@@ -1,5 +1,5 @@
 # Posita Language Syntax
-Document revision: 2026-10-28 (working draft, not a frozen specification)
+Document revision: 2026-12-20 (working draft, not a frozen specification)
 
 > This revision integrates the lexical decisions on `\x` range, escape
 > recovery, and whitespace/BOM handling. Breaking lexical changes:
@@ -13,6 +13,8 @@ Document revision: 2026-10-28 (working draft, not a frozen specification)
 > `@shared` effect.
 >
 > Raw pointers now carry an explicit mutability: `Ptr<...> with mutability = const | mut`; `*const T` / `*mut T` are sugar; bare `*T` is deprecated as a synonym for `*const T`.
+>
+> Trust-boundary change (this revision): `@comptime_test` no longer discharges the strict-mode `@trusted` proof obligation. Only `@link_proof` or an internal machine-checked proof does. `@comptime_test` is supplementary evidence and a refutation gate. `capsa audit` reports an explicit assurance class — `proven` / `tested` / `manually-audited` — for every `@trusted` obligation, and the latter two are never reported as verified.
 
 [!NOTE]
 This document version tracks its own edits. It does not correspond to a language specification release.
@@ -74,7 +76,7 @@ Booleans: `true`, `false`
 
 Type‑annotated literals: Any literal may be annotated with a type using the `: Type` syntax. For integer literals, this includes refined types (e.g., `1: PositiveInt`). The compiler checks at compile time that the literal satisfies the target type's invariants; failure is a compile‑time error. This annotation is particularly useful for disambiguating generic or overloaded contexts, and for initializing refined types without relying on type inference from a variable declaration.
 
-```
+```posita
 set one: PositiveInt = 1;               // type inferred from declaration
 set also_one = 1: PositiveInt;          // type explicitly annotated on the literal
 ```
@@ -88,7 +90,7 @@ Built‑in type aliases:
 
 Escape sequences are recognized in character literals, string literals, byte character literals, and byte string literals. They are resolved by the lexer at compile time. The grammar is shared by all four literal contexts:
 
-```
+```ebnf
 escape ::= \n | \r | \t | \\ | \" | \' | \0
          | \x hex{2}
          | \u{ hex+ }
@@ -186,7 +188,7 @@ The following tags are used inside `///` documentation comments:
 
 Example:
 
-```
+```posita
 /// @spec TCAS‑II v7.1, Section 3.2.1
 /// @requirement REQ‑SAFE‑004: If intruder altitude is within ±1000 ft
 ///   and vertical separation is projected to be lost within 25 seconds,
@@ -214,7 +216,7 @@ Posita defaults to copy semantics for all types that implement the `Copy` trait.
 
 To prevent automatic `Copy` derivation for a type that would otherwise qualify, either implement `Drop` (even with an empty body) or use the `@no_copy` attribute. `@no_copy` is syntactic sugar for implementing an empty `Drop` trait; it is preferred for clarity of intent.
 
-```
+```posita
 @no_copy
 type LargeStruct = struct { data: [Int<8>; 1024] };
 ```
@@ -237,7 +239,7 @@ Affine types guarantee that a value is never duplicated or accidentally used aft
 
 Some resources must never be silently discarded, even without a destructor. For these, Posita provides the `@linear` attribute on a type definition:
 
-```
+```posita
 @linear
 type SessionToken = struct { id: Int<32> }
 ```
@@ -258,7 +260,7 @@ Parameters may carry usage grades — elements of an ordered semiring —
 following Graded Modal Dependent Type Theory (GrTT). A grade is a
 component of the function's **type**, not merely a property of its body:
 
-```
+```posita
 def f(@consume(s) x: T) -> B     // type: (x: T @ s) → B
 ```
 
@@ -325,7 +327,7 @@ optimization; it has no surface syntax.
 
 The following examples remain valid under the graded function type semantics:
 
-```
+```posita
 @linear
 type Token = struct { _id: UInt<32> };
 
@@ -394,7 +396,7 @@ that depend on integer sizes, array lengths, or other configuration values.
 A `const` generic parameter is introduced with the `const` keyword inside the
 generic parameter list, similar to a type parameter but binding a value:
 
-```
+```posita
 type Vector<T, const N: usize> = struct {
     data: [T; N],
     length: usize,
@@ -417,7 +419,7 @@ def resize_array<T, const M: usize, const N: usize>(src: &[T; M]) -> [T; N]
 
 `const` parameters participate in contracts exactly like any other value:
 
-```
+```posita
 def get_element<T, const N: usize>(arr: &[T; N], idx: usize) -> &T
     requires idx < N
     ensures codomain == arr[idx]
@@ -446,7 +448,7 @@ Generic parameter lists accept a third kind of parameter besides type
 parameters and `const` parameters: a **ghost value index**, introduced
 with the existing `ghost` keyword:
 
-```
+```posita
 type Vector<T, ghost n: usize> = struct { ... }
 
 def graded_map<T, U, ghost n: usize, F: Fn(&T) -> U>(
@@ -463,7 +465,7 @@ never monomorphizes — one code body serves all index values.
 runtime takes it as an ordinary parameter and may pass it as an index
 argument; its type-level occurrence is erased:
 
-```
+```posita
 def replicate<T>(n: usize, x: T) -> Vector<T, n>;
 -- n is a real runtime parameter (the loop count);
 -- its occurrence in Vector<T, n> is proof-layer only.
@@ -528,7 +530,7 @@ Float literals (`3.14`, `2.5e-3`) have a default type of `Float<64>` unless expl
 
 Instead of `exists n: Int<32> invariant n > 0`, you may write:
 
-```
+```posita
 type PositiveInt = Int<32> where value > 0;
 ```
 
@@ -546,7 +548,7 @@ Posita guarantees that any `struct` composed entirely of ZST fields has size zer
 
 Integer overflow is never undefined. The default overflow policy is `trap` (compile‑time error in strict mode, runtime panic otherwise). Programmers can override at the type level:
 
-```
+```posita
 type WrapCount = Int<32> with overflow = wrap;     // two's complement wrap
 type SatCount  = Int<32> with overflow = saturate;  // saturation
 type StrictCount = Int<32> with overflow = trap;    // trap (default)
@@ -571,7 +573,7 @@ mode, programmers can override at the type or operator level.
 
 Type-level override:
 
-```
+```posita
 type IEEE = Float<64> with overflow = ieee;     // IEEE 754 (→ ±∞, NaN, ±∞)
 type Safe = Float<64> with overflow = trap;     // trap (default)
 type SatF = Float<32> with overflow = saturate; // saturation (clamp to range)
@@ -588,7 +590,7 @@ overflow policy of the operand type applies.
 
 For compile-time constant floating-point expressions, the compiler
 evaluates the operation using IEEE 754 semantics on the host FPU and
-checks the exception flags (FE_OVERFLOW, FE_INVALID, FE_DIVBYZERO).
+checks the exception flags (`FE_OVERFLOW`, `FE_INVALID`, `FE_DIVBYZERO`).
 If any flag is set, a compile-time error is raised.
 
 The `@ieee_contracts` attribute controls the interpretation of floating‑point
@@ -683,7 +685,7 @@ visible to reviewers.
 The `&ro` operator creates a read‑only (immutable) reference from a mutable
 one:
 
-```
+```posita
 def takes_shared(x: &Int<32>) -> Int<32> {
     return *x;
 }
@@ -721,7 +723,7 @@ The borrow checker enforces the following semantics for `&ro`:
 In iterator chains and other fluent interfaces, `&ro` makes the transition
 from mutable to read‑only iteration explicit:
 
-```
+```posita
 def process_vec(v: &mut Vector<Int<32>>) -> Vector<Int<32>> {
     return v.iter_mut()
             .map(|x| *x * 2)        // operates on &mut Int<32>
@@ -732,7 +734,7 @@ def process_vec(v: &mut Vector<Int<32>>) -> Vector<Int<32>> {
 If a subsequent adapter requires a read‑only view, the compiler will raise
 an error asking for an explicit `&ro`:
 
-```
+```posita
 def process_and_filter(v: &mut Vector<Int<32>>) -> Vector<Int<32>> {
     return v.iter_mut()
             .filter(|x| **x > 0)    // Error: cannot pass &mut T where &T is expected
@@ -744,7 +746,7 @@ def process_and_filter(v: &mut Vector<Int<32>>) -> Vector<Int<32>> {
 The error can be resolved by inserting `.freeze!()` (the standard‑library
 equivalent of `&ro`) at the point where mutability is surrendered:
 
-```
+```posita
 def process_and_filter(v: &mut Vector<Int<32>>) -> Vector<Int<32>> {
     return v.iter_mut()
             .freeze!()              // explicit transition to read-only view
@@ -769,7 +771,7 @@ within the annotated function or module. Implicit coercions do not
 freeze the source variable. Code requiring freeze guarantees should
 use `&ro` explicitly. Not permitted in `@trusted` or Strict Mode.
 
-```
+```posita
 @auto_ro
 def flexible_function(r: &mut Int<32>) -> Int<32> {
     // No &ro required; implicit coercion is enabled
@@ -789,7 +791,7 @@ annotated scope (function, module, or file), including `&mut T` → `&T`
 and deref coercions (e.g. `&Rc<T>` → `&T`). Not permitted in
 `@trusted` functions or Strict Mode.
 
-```
+```posita
 @auto_coerce
 mod internal_utils {
     pub def helper(r: &mut Int<32>) -> Int<32> {
@@ -802,7 +804,7 @@ mod internal_utils {
 
 When the compiler cannot infer lifetimes, you may annotate them explicitly:
 
-```
+```posita
 def process<'a, T, E>(x: &'a mut Data, y: &'a Data) -> &'a mut Result<T, E> { ... }
 ```
 
@@ -841,7 +843,7 @@ Literals: `"hello"` has type `&Str`, `b"hello"` has type `&[Byte]`. Conversion r
 
 Every type can declare a default value that is automatically assigned to any variable of that type that is not explicitly initialized. This eliminates all "uninitialized variable" bugs.
 
-```
+```posita
 type MyInt = Int<8> with default = 1;
 ```
 
@@ -851,7 +853,7 @@ The default value must satisfy any type invariants; otherwise the compiler will 
 
 For types where a "blank" default is semantically dangerous, you can forbid implicit initialization with `with no_default`:
 
-```
+```posita
 type OwnedFd = exists n: Int<32>
     invariant n >= 0
     with no_default;   // must explicitly initialize
@@ -865,7 +867,7 @@ GADT enums: If a generic enum contains any variant with a `when` constraint that
 
 A type may specify a validation function that is automatically called after every explicit construction.
 
-```
+```posita
 type Config = struct {
     timeout: UInt<32>,
 } with validate = |c: &Config| -> Result<(), Error> {
@@ -882,7 +884,7 @@ The compiler inserts a call to the `validate` closure immediately after any `Con
 
 A type may refer to itself through `Self` inside its definition:
 
-```
+```posita
 type ListNode = struct {
     value: Int<32>,
     next: Option<*mut Self>,   // or: Option<Ptr<size = UInt<64>, pointee = Self> with mutability = mut>
@@ -893,7 +895,7 @@ type ListNode = struct {
 
 A type may define an `invariant` clause that all valid instances must satisfy. The compiler verifies or enforces the invariant at every construction point.
 
-```
+```posita
 type NonZeroInt = exists n: Int<32>
     invariant n != 0;
 ```
@@ -912,7 +914,7 @@ Tuples: `(T1, T2, ...)`
 
 Structs:
 
-```
+```posita
 type Point = struct {
     x: Int<32>,
     y: Int<32> with default = 0,
@@ -921,7 +923,7 @@ type Point = struct {
 
 Enums (algebraic):
 
-```
+```posita
 type Option<T> = enum {
     None,
     Some(T),
@@ -930,7 +932,7 @@ type Option<T> = enum {
 
 An enum can provide a custom error message that is emitted when a `match` does not cover all variants:
 
-```
+```posita
 type State = enum {
     Init,
     Running,
@@ -944,7 +946,7 @@ The `@exhaustive` attribute on an enum forces all `match`, `if let`, and `while 
 
 A type alias can hide its concrete implementation by using `impl Trait`:
 
-```
+```posita
 pub type MyIter = impl Iterator<Item = UInt<32>>;
 
 pub def make_iter() -> MyIter {
@@ -967,7 +969,7 @@ module and is not visible externally.
 
 Posita supports combining existing enum types into a named alias using the `|` operator. This is particularly useful for error aggregation and state machine simplification.
 
-```
+```posita
 type IoOrParseError = IoError | ParseError;
 
 def read_and_parse() -> Result<Data, IoOrParseError> {
@@ -998,7 +1000,7 @@ Posita supports Generalized Algebraic Data Types (GADTs) to enable type‑safe e
 
 Consider an expression language where the type of an expression is statically known. Without GADTs, a typical encoding requires a runtime type tag and fallible evaluation. With GADTs, the type parameter `T` in `Expr<T>` precisely tracks the expression's result type, making ill‑typed expressions unrepresentable.
 
-```
+```posita
 type Expr<T> = enum {
     Lit(Int<32>) when T == Int<32>,
     IsZero(Expr<Int<32>>) when T == Bool,
@@ -1012,7 +1014,7 @@ Here, `Lit` is only a valid variant of `Expr<Int<32>>`, `IsZero` only of `Expr<B
 
 A GADT variant is declared like a regular enum variant, optionally followed by the keyword `when` and a compile‑time boolean expression. The expression may reference the enum's type parameters and may use equality constraints (`==`) with concrete types.
 
-```
+```ebnf
 enum_variant ::= variant_name ( [ exists_var_decl ] field_type (, field_type)* )? [ when constraint_expr ]
 exists_var_decl ::= 'exists' ident (, ident)* ':'
 constraint_expr ::= boolean_expression   // must be evaluable at compile time
@@ -1022,7 +1024,7 @@ The `exists` clause introduces existentially quantified type variables scoped ov
 
 Currently, equality constraints of the form `T == ConcreteType` are supported, where `ConcreteType` may be a fully known type or may involve existentially quantified variables (e.g., `when T == [X]` where `X` is declared by `exists X`). Multiple constraints can be combined with `and`.
 
-```
+```posita
 type KeyValue<K, V> = enum {
     IntKey(Int<32>, String) when K == Int<32> and V == String,
     StrKey(String, Int<32>) when K == String and V == Int<32>,
@@ -1043,7 +1045,7 @@ Constraints are resolved purely at compile time and do not produce runtime check
 
 Variants may declare existentially quantified type variables using `exists X` in the field list. These variables represent hidden types that are not exposed in the enum's type parameters but are constrained by the `when` clause.
 
-```
+```posita
 type DynExpr<T> = enum {
     IntLit(Int<32>) when T == Int<32>,
     Slice(exists X: &[X]) when T == [X],
@@ -1084,7 +1086,7 @@ The existentially quantified variables are scoped to the match arm and are preve
 Existential quantification extends to index variables using the
 existing `exists` syntax:
 
-```
+```posita
 type List<T, ghost n: usize> = enum {
     Nil                                       when n == 0,
     Cons(exists m: usize, T, List<T, m>)      when n == m + 1,
@@ -1101,7 +1103,7 @@ unchanged to index equalities.
 
 When a GADT value is examined via `match`, `if let`, or `while let`, the compiler uses the variant's `when` constraints to refine the types in the corresponding branch. This enables writing type‑safe operations without redundant casts.
 
-```
+```posita
 def eval<T>(e: Expr<T>) -> T {
     match e {
         Lit(n) => return n,                         // T refined to Int<32>, n: Int<32>
@@ -1175,7 +1177,7 @@ immediately. Obligations are never deferred past the end of the branch body.
 
 Example:
 
-```
+```posita
 type Expr<T> = enum {
     Lit(Int<32>) when T == Int<32>,
     Neg(Expr<Int<32>>) when T == Int<32>,
@@ -1209,7 +1211,7 @@ A type‑level default value declared with `with default` must be valid for all 
 
 Therefore, if a generic enum contains any variant with a `when` clause that involves its type parameters, the `with default` clause is prohibited. For non‑generic enums, `when` constraints that involve only global constants do not affect `with default` eligibility. This restriction may be relaxed in the future for monomorphic instances.
 
-```
+```posita
 // Error: generic GADT enum cannot have a default value
 type Expr<T> = enum {
     Lit(Int<32>) when T == Int<32>,
@@ -1248,7 +1250,7 @@ the construction site.
 
 A type‑safe abstract syntax tree for a simple language:
 
-```
+```posita
 type Expr<T> = enum {
     Lit(Int<32>) when T == Int<32>,
     Neg(Expr<Int<32>>) when T == Int<32>,
@@ -1272,7 +1274,7 @@ This demonstrates how GADTs eliminate the possibility of constructing ill‑type
 
 Existential GADT example:
 
-```
+```posita
 type DynExpr<T> = enum {
     IntLit(Int<32>) when T == Int<32>,
     Slice(exists X: &[X]) when T == [X],
@@ -1305,7 +1307,7 @@ Fine‑grained control for hardware registers and protocols:
 
 Example:
 
-```
+```posita
 @packed @endian(big) @bit_order(msb_to_lsb)
 type IPv4Header = struct {
     version: UInt<4>,
@@ -1323,7 +1325,7 @@ To avoid repetitive attribute lists, Posita allows defining named combinations o
 
 **Syntax:**
 
-```
+```posita
 layout Name {
     attribute1,
     attribute2,
@@ -1341,7 +1343,7 @@ The body consists of a comma‑separated list of built‑in layout attributes (`
 
 Example:
 
-```
+```posita
 layout MmioLayout {
     packed,
     little_endian,
@@ -1363,7 +1365,7 @@ type UartCtrl = struct {
 
 The `@layout` attribute on a type definition is used both for referencing a defined alias and for the special built‑in `C` layout. The compiler distinguishes based on whether the argument is the identifier `C` (a reserved built‑in) or a user‑defined layout name.
 
-```
+```posita
 @layout(C)          // Built‑in C ABI layout
 type CCompat = struct { x: Int<32>, y: Int<64> };
 
@@ -1402,7 +1404,7 @@ Rules:
 - A `static` without an initializer (`static X: T;`) requires `T` to not be `no_default`; its value is `T'default`.
 - A `static` whose initializer is not compile-time constant is a compile error (`E-static-init-not-const`). For runtime initialization, use `Global<T, Once>` with an `@init` function (see §Runtime initialization).
 
-```
+```posita
 const MAX_CONNECTIONS: usize = 1024;
 
 static VERSION: &Str = "1.0.0";
@@ -1425,7 +1427,7 @@ static LOOKUP: [UInt<8>; 256] = build_table!();
 - **Every access goes through a method**, with an explicit memory ordering or lock policy.
 - **The compiler records every access as a `@shared` effect**, which enters the function signature.
 
-```
+```posita
 static COUNTER: Global<UInt<64>, Atomic> = Global::new(0);
 static CACHE:   Global<Cache, Mutex>      = Global::new(Cache'default);
 ```
@@ -1441,7 +1443,7 @@ The strategy `P` determines the available operations and the context restriction
 
 Memory orderings are never defaulted; they must be written out:
 
-```
+```posita
 @shared(COUNTER, read, write)
 def next_id() -> UInt<64>
     ensures codomain > 0
@@ -1452,7 +1454,7 @@ def next_id() -> UInt<64>
 
 A `Mutex` guard is `@linear`: it must be explicitly released and cannot be silently discarded. `try_lock` returns `Option<Guard>` and is suitable for `@no_panic` and interrupt contexts:
 
-```
+```posita
 @shared(CACHE, read, write)
 @no_panic
 def cache_get(key: UInt<32>) -> Option<&'static Value> {
@@ -1481,7 +1483,7 @@ def cache_get(key: UInt<32>) -> Option<&'static Value> {
 - `@interrupt` functions may only access `Global` with the `Atomic` strategy; `Mutex`/`RwLock` are forbidden (blocking, priority inversion). The compiler enforces this by strategy type.
 - `capsa audit` reports every `@shared` access point, call chain, memory ordering, and read/write direction. `[audit.rules]` may add:
 
-```
+```toml
 [audit.rules]
 deny_shared = ["GLOBAL_LOG_BUFFER"]      # forbid access to a specific global
 deny_writes = ["METRICS"]                # permit reads, forbid writes
@@ -1495,7 +1497,7 @@ require_sync = ["crypto::**"]            # shared access in these modules must u
 
 Because every `static` is initialized with a compile-time constant, there is no static initialization order fiasco. When a value must be computed at runtime, use an explicit two-phase initialization with `Global<T, Once>`:
 
-```
+```posita
 static CONFIG: Global<Config, Once> = Global::uninit();
 
 @init
@@ -1526,7 +1528,7 @@ If lazy initialization is genuinely required, the standard library provides `Laz
 
 **`@grades(sec)` refinement:** In a module under `@grades(sec)`, a `Global` may carry a security label as an additional strategy parameter:
 
-```
+```posita
 @grades(sec)
 static SECRET: Global<Key, Mutex, High> = Global::new(Key::default);
 
@@ -1556,7 +1558,7 @@ The `Global<T, P>` path is an escape hatch, not the default. Existing mechanisms
 - **`Lease<T, N>`:** resources that need a bounded number of uses use `Lease`; conservation is compiler-verified, with no global mutable binding.
 - **MMIO:** hardware registers are not variables; they are `*mut T` / `@volatile` accesses marked `@io(read/write)`, confined to `unsafe` + `@trusted`. Do not open a top-level `mut` loophole for MMIO.
 
-```
+```posita
 // Preferred: explicit Context
 def handle_request(ctx: &mut AppContext, req: &Request) -> Result<Response, Error> { ... }
 
@@ -1566,7 +1568,7 @@ def handle_request(ctx: &mut AppContext, req: &Request) -> Result<Response, Erro
 
 ### Complete example
 
-```
+```posita
 edition = "2026";
 
 const MAX_CONNECTIONS: usize = 1024;
@@ -1628,7 +1630,7 @@ The following attributes are not layout‑specific but affect language semantics
 | `@lemma` | Function (lemma provider) | Marks a `comptime` proof helper that returns assertions for the SMT solver |
 | `@apply_lemma(...)` | Function (verification target) | Applies a lemma (by name) to supply the SMT solver with additional assertions during verification of the annotated function |
 | `@trusted` | Function | Establishes a trust boundary for operations the compiler cannot fully verify, including `unsafe` blocks, raw pointer manipulation, `extern "C"` calls, and dynamic dispatch via `dyn Trait` (in strict mode). Requires `requires`/`ensures` contracts. |
-| `@link_proof(path, hash)` | Function (`@trusted`) | References an external formal proof (e.g., Coq/ATS script) and records its SHA‑256 hash, supplementing the verification of `@trusted` code. In strict mode, every `@trusted` function must be accompanied by either `@link_proof` or at least one `@comptime_test` exercising its safety contract; otherwise compilation fails. `capsa audit` verifies the proof file exists and matches the hash. |
+| `@link_proof(path, hash)` | Function (`@trusted`) | References an external formal proof (e.g., Coq/ATS script) and records its SHA‑256 hash, supplementing the verification of `@trusted` code. In strict mode, this is the only artifact that discharges the `@trusted` obligation: every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` is supplementary evidence only and never satisfies this requirement. `capsa audit` verifies the proof file exists and matches the hash. |
 | `@pure` | Function | No side effects; result depends only on arguments. Mutually exclusive with `@shared`. |
 | `@shared(NAME, read)`, `@shared(NAME, write)`, `@shared(NAME, read, write)` | Function | Declares that the function accesses shared mutable state. Names and direction are required in strict mode. Propagates through the call chain. Mutually exclusive with `@pure`; forbidden inside `isolate`. See §Top-level Bindings. |
 | `@io(read)` | Function | May perform input operations |
@@ -1701,7 +1703,7 @@ Access compile‑time properties using `'`:
 
 The built‑in function `layout_of!(T)` returns a compile‑time `LayoutDescriptor` for type `T`, describing the exact size, alignment, and field offsets. This is essential for `comptime` code that verifies or generates hardware‑specific memory layouts.
 
-```
+```posita
 comptime {
     set desc = layout_of!(IPv4Header);
     // desc.size, desc.align, desc.fields[0].offset, etc.
@@ -1716,7 +1718,7 @@ comptime {
 
 Type capture:
 
-```
+```posita
 set auto<T> = expression;          // capture type only
 set auto<T, N> = expression;       // capture type and compile‑time constant
 set auto<T, N, L> = expression;    // multiple captures (types and/or constants)
@@ -1732,7 +1734,7 @@ Ghost variables exist for compile‑time proof, not for compile‑time computati
 
 Ghost variables follow the same mutability rules as regular variables. `ghost set mut x = false;` declares a mutable ghost variable that can be reassigned in any statement, but these mutations are erased from the final binary.
 
-```
+```posita
 def get_adult_names(users: &[User]) -> Vector<String>
     requires users'len > 0
     requires exists user in users: user.age >= 18
@@ -1776,7 +1778,7 @@ Functions may be annotated with fine‑grained effect markers to describe their 
 **I/O effect aliases:** Projects can define named I/O effect aliases to
 group related resource tags, following the same pattern as `layout` aliases:
 
-```
+```posita
 io FileIO {
     read: file;
     write: file;
@@ -1827,13 +1829,13 @@ In strict mode the compiler verifies that effect annotations are consistent acro
 
 ### The `unsafe` Keyword
 
-`unsafe` allows escape hatches (inline assembly, raw pointer manipulation, C FFI). All `unsafe` operations must be encapsulated in an `@trusted` function with `requires`/`ensures` contracts. The compiler trusts these contracts as axioms, and they are auditable via `capsa audit`.
+`unsafe` allows escape hatches (inline assembly, raw pointer manipulation, C FFI). All `unsafe` operations must be encapsulated in an `@trusted` function with `requires`/`ensures` contracts. The compiler trusts these contracts as axioms, and they are auditable via `capsa audit`. In strict mode those axioms must themselves be backed by proof (see `@trusted` Nesting): a trust boundary established by an unproven contract is an assumption, not a guarantee.
 
 In Strict Mode, `unsafe` blocks are completely forbidden, guaranteeing UB‑free by construction.
 
 ### `@trusted` Nesting
 
-`@trusted` functions may call other `@trusted` functions, but the entire call chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must be accompanied by either `@link_proof` referencing an external formal proof, or at least one `@comptime_test` exercising its safety contract. If neither is present, compilation fails. If neither is possible, the dependency must be explicitly marked as `trusted = true` in `posita.toml`, indicating that it has been manually audited.
+`@trusted` functions may call other `@trusted` functions, but the entire call chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must be discharged by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` does not satisfy this obligation: it is supplementary evidence only, and a passing test says nothing about inputs, states, or paths it did not exercise. If no proof is possible, the dependency must be explicitly marked as `trusted = true` in `posita.toml`, indicating that it has been manually audited; this is a distinct and strictly weaker assurance class, never reported as verified by `capsa audit` or `capsa spec`.
 
 ### Dynamic Dispatch in Strict Mode
 
@@ -1865,7 +1867,7 @@ Posita uses traits to define shared behavior, similar to Rust traits or Haskell 
 
 ### Defining a Trait
 
-```
+```posita
 trait Add<Rhs = Self> {
     type Output;
     def add(self: &Self, rhs: &Rhs) -> Self::Output;
@@ -1913,7 +1915,7 @@ Posita provides a controlled form of auto‑dereferencing for method calls. A me
 
 A `Deref` implementation without `@auto_deref` does not participate in auto‑dereferencing, and method calls through the wrapper type require explicit `(*x).method()` syntax.
 
-```
+```posita
 // Standard library Rc<T> – auto‑deref is enabled by the type author
 @auto_deref
 impl<T> Deref for Rc<T> {
@@ -1933,7 +1935,7 @@ This design keeps auto‑dereferencing explicit at the point where it is granted
 
 ### Implementing a Trait
 
-```
+```posita
 impl Add for Int<32> {
     type Output = Int<32>;
     def add(self: &Int<32>, rhs: &Int<32>) -> Int<32> { /* … */ }
@@ -1960,7 +1962,7 @@ the trait level.
 
 #### Declaration
 
-```
+```posita
 trait StreamingIterator {
     type Item<'a> where Self: 'a;
     def next<'a>(&'a mut self) -> Option<Self::Item<'a>>;
@@ -1979,7 +1981,7 @@ Multiple GAT parameters may appear, separated by commas, e.g.:
 
 #### Implementation
 
-```
+```posita
 struct BytesStream { data: &[Byte], pos: usize }
 
 impl StreamingIterator for BytesStream {
@@ -2005,7 +2007,7 @@ and must satisfy any `where` constraints declared in the trait.
 GATs naturally combine with higher‑ranked trait bounds to express constraints
 that hold for all possible lifetimes:
 
-```
+```posita
 def drain_all<I>(iter: I) -> Vector<I::Item<'_>>
     where I: for<'a> StreamingIterator<Item<'a> = &'a Int<32>>
 {
@@ -2021,7 +2023,7 @@ function to accept any `StreamingIterator` whose items are references.
 GATs may also be parameterized by compile‑time constants, using the same
 `const` syntax as regular generics:
 
-```
+```posita
 trait FixedBuffer {
     type Slice<const N: usize> where N <= Self::CAPACITY;
     const CAPACITY: usize;
@@ -2046,7 +2048,7 @@ array type that depends on a const parameter.
 In `where` clauses, a trait bound can quantify over all possible lifetimes
 using the `for<...>` syntax:
 
-```
+```posita
 def apply_to_refs<F>(f: F, x: &Int<32>) -> &Int<32>
     where F: for<'a> Fn(&'a Int<32>) -> &'a Int<32>
 {
@@ -2093,7 +2095,7 @@ The error propagation operator `?`, the compile‑time call marker `!`, and the 
 
 When static dispatch is not possible (e.g., heterogeneous collections), the `dyn` keyword creates a trait object: `dyn Trait`. Trait objects use dynamic dispatch via a vtable and may incur a heap allocation. Their use is explicit to ensure reviewers can identify runtime dispatch points.
 
-```
+```posita
 set handlers: [dyn Fn(Int<32>) -> Int<32>; 10] = default;
 ```
 
@@ -2120,7 +2122,7 @@ The following traits are defined by the language and automatically implemented f
 
 Basic concurrency unit:
 
-```
+```posita
 set worker = task { /* code */ };
 ```
 
@@ -2128,7 +2130,7 @@ set worker = task { /* code */ };
 
 Typed, bounded, synchronous channels:
 
-```
+```posita
 let (sender, receiver) = Channel<Int<32>>::new(16);
 ```
 
@@ -2136,7 +2138,7 @@ let (sender, receiver) = Channel<Int<32>>::new(16);
 
 For non‑blocking operations, functions return `Future<T>`:
 
-```
+```posita
 async def fetch_data(url: &[Byte]) -> Result<Data, Error> { ... }
 
 def main() -> Result<(), Error> {
@@ -2150,7 +2152,7 @@ The `await` keyword marks a suspension point that must be visible to reviewers.
 
 Interrupt handlers are modeled as special, strongly constrained tasks:
 
-```
+```posita
 @interrupt(irq = 14)
 def timer_handler() -> ! {
     // must satisfy @no_alloc, @no_panic constraints; cannot have custom parameters or return a value
@@ -2167,7 +2169,7 @@ def timer_handler() -> ! {
 
 The `isolate` block guarantees that the enclosed code does not access any external mutable state. The compiler verifies this property statically, enabling safe concurrent access patterns.
 
-```
+```posita
 isolate {
     // only local variables and immutable external references are accessible
     set x = compute_safe();
@@ -2198,18 +2200,19 @@ Project defined by `posita.toml`. Compiler resolves full dependency graph.
 Projects may declare module‑level effect restrictions in `posita.toml`
 under the `[audit.rules]` section:
 
-```
+```toml
 [grades]
 default = "usage"        # usage | bounded | relevance | sec
-exact = ["safety::**"]   # modules locked to exact grades
+exact   = ["safety::**"]  # modules locked to exact grades
 
 [audit.rules]
-deny_effects = ["io:net", "io:serial"]
-require_grades = ["crypto::**"]
-deny_shared = ["GLOBAL_LOG_BUFFER"]      # forbid access to a specific global
-deny_writes = ["METRICS"]                # permit reads, forbid writes
-require_sync = ["crypto::**"]            # shared access in these modules must use
-                                         # SeqCst/AcqRel
+deny_effects   = ["io:net", "io:serial"]
+require_grades = ["crypto::**"]     # modules where all public function parameters
+                                    # must carry explicit @consume annotations
+deny_shared    = ["GLOBAL_LOG_BUFFER"]  # forbid access to a specific global
+deny_writes    = ["METRICS"]           # permit reads, forbid writes
+require_sync   = ["crypto::**"]       # shared access in these modules must use
+                                      # SeqCst/AcqRel
 ```
 
 Each entry in `deny_effects` is an effect tag. If any function in the
@@ -2235,7 +2238,7 @@ restricted I/O or touch shared state outside its policy.
 
 Each file declares its edition:
 
-```
+```posita
 edition = "2026";
 ```
 
@@ -2243,14 +2246,14 @@ An edition binds a specific Unicode version and its derived `White_Space` table 
 
 ### Deprecation
 
-```
+```posita
 @deprecated("Use `new_method` instead")
 def old_method() { ... }
 ```
 
 ### Experimental Features
 
-```
+```posita
 @experimental
 type NewInteger = Int<128>;
 ```
@@ -2261,7 +2264,7 @@ Requires `--enable-experimental` flag. When enabled, `Int<bits>` may accept bit 
 
 Modules, functions, or type definitions can be conditionally compiled using the `@cfg` attribute with the `all`, `any`, `not` combinators:
 
-```
+```posita
 @cfg(all(target_os = "linux", target_arch = "x86_64"))
 def platform_specific() { ... }
 
@@ -2290,11 +2293,11 @@ Posita does not support procedural macros or any form of syntax‑level code gen
 
 Violations are detected at compile time and cause a hard error. This guarantees that `comptime` evaluation is purely a deterministic, side‑effect‑free transformation of the source program.
 
-**Proof obligations for generated code:** Code generated by `generate` blocks is subject to the same verification standards as hand‑written code. Any `@trusted` function produced by `generate` must include corresponding `@link_proof` or `@comptime_test` evidence; otherwise, compilation fails in strict mode.
+**Proof obligations for generated code:** Code generated by `generate` blocks is subject to the same verification standards as hand‑written code. Any `@trusted` function produced by `generate` must include a corresponding `@link_proof` or internal machine‑checked proof; `@comptime_test` does not discharge it. Otherwise, compilation fails in strict mode.
 
 ### comptime Blocks
 
-```
+```posita
 comptime { /* compile‑time code */ }
 ```
 
@@ -2308,7 +2311,7 @@ By default, a `comptime` block cannot refer to variables from the enclosing runt
 scope. To make compile‑time‑known values accessible, provide an explicit capture
 list after the `comptime` keyword:
 
-```
+```posita
 set answer = 42;
 
 comptime [answer] {
@@ -2339,7 +2342,7 @@ mechanism.
 
 A `comptime` block may optionally be annotated `@trusted`:
 
-```
+```posita
 comptime @trusted [captures] { ... }
 ```
 
@@ -2359,23 +2362,23 @@ execution.
 
 ### comptime Functions
 
-```
+```posita
 comptime def eval_polynomial(...) -> Int<64> { ... }
 ```
 
 Calls to `comptime` functions must be marked with `!` to make the compile‑time nature explicit at the call site:
 
-```
+```posita
 set val = eval_polynomial!(coeffs, x);
 ```
 
 This ensures that reviewers can immediately identify where compile‑time evaluation occurs.
 
-### Comptime Tests
+### Comptime Tests (Supplementary Evidence)
 
-`@comptime_test` blocks execute at compile time and are used to validate `@trusted` code against concrete inputs:
+`@comptime_test` blocks execute at compile time and exercise `@trusted` code against concrete inputs:
 
-```
+```posita
 @comptime_test
 def test_trusted_function() {
     set val = some_trusted_function(test_input);
@@ -2383,13 +2386,19 @@ def test_trusted_function() {
 }
 ```
 
-Test failures cause a compile error. `@comptime_test` functions are stripped from the final binary. Contract‑verification counterexamples can be automatically converted into such tests.
+Test failures cause a compile error, and in that direction the mechanism is sound: a failing test is a genuine counterexample to the contract and must block the build. Test successes, however, establish only that the property held for the tested inputs — an existential fact. They do not, and cannot, discharge a universally quantified proof obligation, no matter how many tests are added. Accordingly:
+
+- `@comptime_test` is **supplementary evidence**, never a verifier. In strict mode it does not satisfy the `@trusted` obligation; only `@link_proof` or an internal machine‑checked proof does.
+- `capsa audit` reports `@comptime_test` coverage alongside, but distinct from, proof status. The assurance class of each `@trusted` obligation is one of `proven` / `tested` / `manually-audited`, and the latter two are never reported as verified.
+- `@comptime_test` functions may call `@trusted` functions, but only those whose behavior is reproducible inside the `comptime` sandbox; FFI, MMIO, and inline‑assembly paths cannot be exercised this way and must be proven instead.
+- `@comptime_test` functions are stripped from the final binary.
+- Contract‑verification counterexamples can be automatically converted into such tests, which is their primary sound use: a refutation harness, not a confirmation mechanism.
 
 ### Type Factories
 
 `comptime` functions can return `type`:
 
-```
+```posita
 comptime def make_vector(Elem: type, N: usize) -> type {
     return [Elem; N];
 }
@@ -2403,7 +2412,7 @@ Execution is bounded by step/memory limits to prevent non‑termination.
 
 ### Compile‑Time Reflection (`@typeInfo`)
 
-```
+```posita
 comptime {
     set info = @typeInfo!(MyStruct);
     for field in info.fields { /* generate code */ }
@@ -2421,7 +2430,7 @@ The following utilities are available in `comptime` contexts:
 
 ### Optimization Hooks (advanced)
 
-```
+```posita
 comptime {
     set plan = optimize(target = my_function, strategy = q_learn(config));
     plan.apply();
@@ -2432,7 +2441,7 @@ comptime {
 
 Lemma functions are `comptime` functions that return auxiliary assertions to assist the SMT solver:
 
-```
+```posita
 @lemma
 comptime def pow2_induction_hint(n: Int<32>) -> [Assertion; 2] { ... }
 ```
@@ -2455,7 +2464,7 @@ This feature is planned for v0.2 and has been prioritized in response to communi
 
 Example (draft syntax, subject to change):
 
-```
+```posita
 type MyStruct = struct {
     x: Int<32>,
     y: Int<32>,
@@ -2485,7 +2494,7 @@ Note: This feature is planned for a future release and is not yet implemented. T
 
 ### Variable Declaration
 
-```
+```posita
 set identifier : Type = expression;   // full form
 set identifier = expression;          // type inference
 set identifier : Type;                // uses type's default (unless no_default)
@@ -2493,7 +2502,7 @@ set identifier : Type;                // uses type's default (unless no_default)
 
 Variables are immutable by default. Use `mut` for mutability:
 
-```
+```posita
 set mut x = 0;
 x = x + 1;
 ```
@@ -2517,7 +2526,7 @@ immutable variable with the same name in the same scope is also an error.
 - Struct destructuring: `let Point { x, y } = point_expr;`
 - Enum variant destructuring with mandatory `else`:
 
-```
+```posita
 let Some(value) = opt_expr else { leave with Error::None; };
 ```
 
@@ -2533,7 +2542,7 @@ Conditional: `if condition { ... } else { ... }`
 
 `if` as an expression: `if` is an expression that returns a value. All branches must return the same type, and the `else` branch is mandatory when used as an expression:
 
-```
+```posita
 set msg = if x > 5 { b"big" } else { b"small" };
 ```
 
@@ -2549,7 +2558,7 @@ Leaving loops: `leave;` (exits `for`, `while`, or `loop`), `leave 'label;`, `con
 
 ## Functions
 
-```
+```posita
 def function_name(param1: Type1, param2: Type2) -> ReturnType { ... }
 ```
 
@@ -2576,13 +2585,13 @@ never overlap.
 
 This enables:
 
-```
+```posita
 v.push(v.len());   // len() reads v (reserved), then push borrows &mut v (active)
 ```
 
 The explicit `&ro` form remains available:
 
-```
+```posita
 v.push((&ro v).len());  // explicit read-only borrow, scoped to the sub-expression
 ```
 
@@ -2619,7 +2628,7 @@ the non‑matching case. `if let` and `while let` accept both refutable and
 irrefutable patterns, but the compiler warns when an irrefutable pattern
 is used (since the conditional is unnecessary).
 
-```
+```posita
 match value {
     pattern1 | pattern2 if guard_condition => expression1,
     pattern3 => { statements },
@@ -2658,7 +2667,7 @@ Supported forms (where `T` is the element type, and `view` is of type `&[T]`):
 
 Examples:
 
-```
+```posita
 def sum(xs: &[Int<32>]) -> Int<32> {
     return match xs {
         [] => 0,
@@ -2701,7 +2710,7 @@ RAII is the foundational resource management strategy. Types that implement the 
 
 ### `finally` Blocks
 
-```
+```posita
 def process() -> Result<(), Error> {
     set file = File::open("data.bin")?;
     return Ok(());
@@ -2718,7 +2727,7 @@ def process() -> Result<(), Error> {
 
 **Syntax:**
 
-```
+```posita
 scope_cleanup @name {
     // cleanup code; may contain explicit error handling (catch, match, etc.)
 }
@@ -2726,7 +2735,7 @@ scope_cleanup @name {
 
 or, to allow error propagation:
 
-```
+```posita
 scope_cleanup @name propagates {
     // cleanup code; '?' is permitted to propagate errors
 }
@@ -2735,7 +2744,7 @@ scope_cleanup @name propagates {
 **Conditional cleanup:** A `scope_cleanup` block may specify a compile‑time guard
 via the optional `when` clause:
 
-```
+```posita
 scope_cleanup @name when condition {
     // only executed when `condition` is true at the point of scope exit
 }
@@ -2774,7 +2783,7 @@ When the `propagates` modifier is present, the block may use `?` to propagate er
 
 **`overrides` modifier:** In rare cases where a cleanup error is more critical than the original error (e.g., data loss from a failed buffer flush), the programmer may explicitly mark a `scope_cleanup` block with `overrides`. This must be used together with `propagates`. When `overrides` is present and the cleanup block fails while the function is already in an error state, the cleanup error replaces the original error as the function's final error return. Only one `scope_cleanup` block per scope may use `overrides`. This decision point is flagged by `capsa audit`.
 
-```
+```posita
 scope_cleanup @flush_critical propagates overrides {
     file.flush()?;  // this error will override any prior business error
 }
@@ -2782,7 +2791,7 @@ scope_cleanup @flush_critical propagates overrides {
 
 **Example — conditional rollback using `when`:**
 
-```
+```posita
 def process() -> Result<(), DbError> {
     let tx = db.begin()?;
     ghost set mut committed = false;
@@ -2811,7 +2820,7 @@ entirely.
 
 Variables borrowed (especially `&mut`) by a `scope_cleanup` block remain borrowed until the scope exits, even after a `trigger` has executed the block. This is a conservative behaviour of the borrow checker. To allow the variable to be used again after the trigger point, introduce a new scope:
 
-```
+```posita
 {
     scope_cleanup @flush { file.flush()?; }
     // ... use file ...
@@ -2842,7 +2851,7 @@ Cast: `value as NewType` (safe), `value as! NewType` (bitcast). Pointer mutabili
 
 Rounding suffixes for float‑to‑int conversion appear after the target type in an `as` cast:
 
-```
+```posita
 value as Int<32> round   // round to nearest, ties to even
 value as Int<32> trunc   // truncate toward zero (default)
 value as Int<32> ceil    // ceiling
@@ -2858,7 +2867,7 @@ value as Int<32> floor   // floor
 | 3 | `<<`, `>>` | left‑to‑right |
 | 4 | `&` | left‑to‑right |
 | 5 | `^` | left‑to‑right |
-| 6 | `|` | left‑to‑right |
+| 6 | `\|` | left‑to‑right |
 | 7 | `==`, `!=`, `<`, `>`, `<=`, `>=` | left‑to‑right |
 | 8 | `and` | left‑to‑right |
 | – | `implies` | right‑to‑left (only in contracts) |
@@ -2906,7 +2915,7 @@ When the result of an `unbox` expression is bound by `set` or `let`, the compile
 
 **Example — boxing and unboxing the identity function:**
 
-```
+```posita
 def id<T>(x: T) -> T { return x; }
 
 def main() -> Int<32> {
@@ -2920,7 +2929,7 @@ def main() -> Int<32> {
 
 **Multiple instantiations via let‑generalization:**
 
-```
+```posita
 def main() -> Int<32> {
     set p = poly(id);
     set f = unbox(p);         // f is polymorphic
@@ -2932,7 +2941,7 @@ def main() -> Int<32> {
 
 **Multiple quantifiers:**
 
-```
+```posita
 def pair<T, U>(a: T, b: U) -> T { return a; }
 
 def main() -> Int<32> {
@@ -2943,7 +2952,7 @@ def main() -> Int<32> {
 
 **Inline boxing and unboxing:**
 
-```
+```posita
 def main() -> Int<32> {
     return unbox(poly(id))(42);
 }
@@ -2970,13 +2979,13 @@ The compiler accepts the error value directly (`leave with ErrorVariant`). The `
 
 `Result<T, E>` is a built‑in enum:
 
-```
+```posita
 type Result<T, E> = enum { Ok(T), Err(E) }
 ```
 
 ### Propagating Errors with `?`
 
-```
+```posita
 def read_file(path: &[Byte]) -> Result<String, FileError> {
     set file = File.open(path)?;   // propagates FileError
     // ...
@@ -2995,7 +3004,7 @@ If the enclosing function does not return a `Result` whose error type can carry 
 
 Example with divergence:
 
-```
+```posita
 def process() -> Result<(), ProcessError> {
     set data = fetch() catch {
         |NetworkError as e| { log(e); leave with ProcessError::NetworkFail; }
@@ -3010,7 +3019,7 @@ def process() -> Result<(), ProcessError> {
 
 Example with a fallback value (non‑diverging, exhaustive):
 
-```
+```posita
 def fetch_or_default() -> Data {
     set data = fetch() catch {
         |NetworkError| { cached_default }
@@ -3022,7 +3031,7 @@ def fetch_or_default() -> Data {
 
 **Wildcard pattern (`|_|`):** A wildcard pattern `|_|` matches any error variant not explicitly listed in preceding branches. It can be used as a catch‑all for uniform handling of remaining errors, or to explicitly ignore them. When used, `|_|` must appear as the last branch.
 
-```
+```posita
 def process() -> Result<(), ProcessError> {
     set data = fetch() catch {
         |NetworkError as e| { log(e); leave with ProcessError::NetworkFail; }
@@ -3046,7 +3055,7 @@ This non‑exhaustive design works together with `@must_handle`: a library autho
 
 The compiler accepts the error value directly:
 
-```
+```posita
 def example() -> Result<Int<32>, MyError> {
     set x = dangerous_op() catch {
         |e| leave with e;          // binds the whole error value
@@ -3069,7 +3078,7 @@ Only within `unsafe` contexts or `comptime` blocks.
 
 By default, `@must_use` ensures that a `Result` is not silently discarded. The `@must_handle` attribute provides finer control, requiring callers to explicitly handle specific error variants:
 
-```
+```posita
 @must_handle(NetworkError, ParseError)
 def fetch() -> Result<Data, Error> { ... }
 
@@ -3106,7 +3115,7 @@ Together, these analyses implement a chain of responsibility:
 
 Contracts are evaluated in the mathematical integer domain (ideal precision) by default. To switch a function to IEEE 754 floating‑point semantics for all its `requires` and `ensures` clauses, annotate it with `@ieee_contracts`. This is a function‑level attribute; it does not affect the contract semantics of any callees.
 
-```
+```posita
 @ieee_contracts
 def sqrt_approx(x: Float<64>) -> Float<64>
     requires x >= 0.0
@@ -3122,19 +3131,19 @@ To write postconditions that apply only to specific return paths, Posita support
 
 **Label on return:**
 
-```
+```posita
 return @label expression
 ```
 
 **Multiple labels (space‑separated):**
 
-```
+```posita
 return @label1 @label2 expression
 ```
 
 **Label in ensures:**
 
-```
+```posita
 ensures @label property
 ```
 
@@ -3144,7 +3153,7 @@ A label is visible only within the function where it is used. A label referenced
 
 Example (multi‑path constraints):
 
-```
+```posita
 def categorize(x: Int<32>) -> Int<32>
     ensures @even % 2 == 0
     ensures @big > 100
@@ -3161,7 +3170,7 @@ def categorize(x: Int<32>) -> Int<32>
 
 Example (using `codomain` and labels together):
 
-```
+```posita
 def compute(x: Int<32>) -> Int<32>
     ensures codomain >= 0
     ensures @fast < 100
@@ -3187,7 +3196,7 @@ Postconditions (`ensures`) can be specialized to apply only to specific exit pat
 
 To refer to the value of an argument at function entry, use the `old()` function:
 
-```
+```posita
 def increment(x: &mut Int<32>)
     ensures *x == old(*x) + 1
 { *x += 1; }
@@ -3216,7 +3225,7 @@ In strict mode, `@runtime_check` is treated as an error: all contracts must be s
 
 Loops may specify an `invariant` and a `decreases` clause. The `decreases` expression must be a non‑negative integer that strictly decreases on each iteration, providing a proof that the loop always terminates.
 
-```
+```posita
 def sum(arr: &[Int<32>]) -> Int<32>
     ensures codomain == fold(arr, 0, +)
 {
@@ -3242,7 +3251,7 @@ Invariants and decreases clauses must appear immediately after the loop header, 
   mathematical (ideal) domain, without short‑circuit semantics.
 - `forall` and `exists` quantifiers may appear in contracts. They use the colon syntax:
 
-```
+```posita
 requires forall i in 0..arr'len: arr[i] > 0
 requires exists i in 0..arr'len: arr[i] == target
 ```
@@ -3253,7 +3262,7 @@ requires exists i in 0..arr'len: arr[i] == target
 
 ### Generic Constraints with `where`
 
-```
+```posita
 def serialize<T, S>(value: &T, stream: &mut S) -> Result<(), Error>
     where T: Serialize, S: Write, T::Format: Display
 { ... }
@@ -3261,7 +3270,7 @@ def serialize<T, S>(value: &T, stream: &mut S) -> Result<(), Error>
 
 A trait bound may also be written inline in the parameter list:
 
-```
+```posita
 def identity<T: Copy + Default>(x: T) -> T { return T::default(); }
 ```
 
@@ -3274,13 +3283,13 @@ check (`E104`). Redundant constraints (where the parameters are already
 known to be equivalent) produce a compiler warning (`redundant_where_eq`),
 not an error.
 
-```
+```posita
 def f<T, U>(x: T, y: U) -> U where T == U { return x; }
 ```
 
 The `where` clause also supports tuple syntax to apply a multi‑type constraint to a tuple of type parameters:
 
-```
+```posita
 where (T, U): MyConstraint<T, U>
 ```
 
@@ -3288,7 +3297,7 @@ This form is equivalent to `where T: MyConstraint<...>, U: MyConstraint<...>` fo
 
 ### Reusable Constraint Blocks (`constraint`)
 
-```
+```posita
 constraint SortableContainer<C> { C: Container, C::Item: Ord, C::Item: Default }
 
 def sort<C>(container: &mut C) where C: SortableContainer { ... }
@@ -3319,7 +3328,7 @@ for each concrete value.
 
 Posita avoids implicit conversions between literals and dynamic containers. Compile‑time functions provide ergonomic initialization. The `...args: T` syntax declares a variadic parameter; inside the function `args` is accessible as a `&[T]` slice.
 
-```
+```posita
 comptime def vec<T>(...args: T) -> Vector<T> {
     set mut v = Vector::with_capacity(args'len);
     for a in args { v.push(a); }
@@ -3354,6 +3363,8 @@ corresponding `@shared` effect, accessing a `Global` from `@pure` or
 reported with the offending global's name and — at L2 — the full access
 chain from the declaration to the violating site.
 
+**Trust-boundary diagnostics:** `capsa audit` reports every `@trusted` obligation together with its assurance class — `proven` (a `@link_proof` artifact exists and its hash matches, or an internal machine‑checked proof succeeded), `tested` (only `@comptime_test` evidence exists), or `manually-audited` (`trusted = true` in `posita.toml`). The latter two are never reported as verified, and `capsa spec` propagates the same distinction into the traceability matrix.
+
 ## Undefined Behavior Prevention
 
 | UB Category | Prevention Mechanism |
@@ -3373,12 +3384,13 @@ chain from the declaration to the violating site.
 | Non‑terminating recursion | `terminates` clause on functions proves strict decrease of the argument. |
 | Infinite loops at compile time | `comptime` execution bounded by step and memory limits. |
 | Static initialization order | All top-level initializers are compile-time constant expressions: `const`, immutable `static`, and `Global<T, P>` declarations are fully initialized before `main`. Runtime initialization is explicit, through `@init` + `Global<T, Once>`. No initialization-order fiasco exists. |
+| Unverified trust boundary | In strict mode, every `@trusted` obligation must be discharged by `@link_proof` or an internal machine‑checked proof. `@comptime_test` is supplementary evidence only; it cannot convert a tested boundary into a verified one. Manual audit (`trusted = true`) is a distinct, weaker assurance class and is reported as such. |
 
-Strict Mode forbids `unsafe` entirely; all contracts must be statically proven.
+Strict Mode forbids `unsafe` entirely; all contracts must be statically proven, and every `@trusted` boundary must be discharged by proof, not by testing.
 
 ## Complete Example
 
-```
+```posita
 edition = "2026";
 
 const MAX_CONNECTIONS: usize = 1024;
@@ -3534,7 +3546,7 @@ def main() -> Result<(), AppError> {
 - **From ATS:** The ambition to eliminate runtime errors through static proofs and the practice of encoding invariants in types. ATS2's template system and its removal of GC demonstrate the viability of advanced type systems in resource‑constrained, no‑runtime environments. Posita diverges by separating compile‑time computation (`comptime`) from declarative code generation (`generate`) and replacing explicit proof terms with SMT‑based automation, trading some expressive power for a lower annotation burden and stronger auditability.
 - **From F\*, DML, ATS:** erased value indices — types may mention runtime values with all type-level dependency discharged at compile time (F\*/DML) and invariants encoded in types (ATS).
 
-**Unique to Posita**: bit‑width parameterized integers with explicit overflow control, orthogonal pointer sizes and explicit const/mut raw‑pointer distinction (`*const T` / `*mut T`, `Ptr with mutability`), type‑level defaults with invariants and `no_default`, `leave` / `leave with`, type capture, fully static error monomorphization, compile‑time type factories, reflection, structured `finally` blocks, systematic UB elimination, optional strict mode, ghost variables, specification tags, named scope cleanup with compile‑time guards, construction validation, lemma functions, fine‑grained effect annotations, deferred contract checking (`@runtime_check`), layout reflection (`layout_of!`), layout aliases (`layout`), proof hints (`@hint`), fine‑grained error accountability (`@must_handle`), tiered diagnostics, implicit invariant propagation, `old()` expressions, fixed‑precision rationals, MMIO types, interrupt vector generation, `@diverges` for deterministic non‑returning functions, first‑class polymorphism (`poly`/`unbox`) with let‑generalization, GADTs with `when` constraints and existential quantification, affine and linear types (`@linear`), codomain keyword with path labels (`@label`), slice patterns, const generics, TAIT, HRTB, generic associated types (GAT), explicit read‑only borrows (`&ro`), nested GADT refinement rules, graded function types with mechanical propagation, Lease modality, ghost value indices, unified grade lattice (value / ghost / const / contract as four channels), I/O effect aliases, audit rules, floating-point overflow control (trap/ieee/saturate), compile-time floating-point exception detection, Two-Phase Borrows, Point-level liveness, Temporary view freeze, Place-level move semantics (partial move with Full/Partial/Moved tracking for structs, arrays, and enums), `where` type equality constraints, generic parameter generality, ASCII-only `\x` in text literals with byte-exact `b"..."`, hard-error escape recovery, three-layer whitespace/BOM semantics, edition-frozen Unicode tables, immutable top-level bindings (`const`, `static`) with no `static mut`, `Global<T, P>` controlled shared state, and the `@shared` effect with read/write granularity.
+**Unique to Posita**: bit‑width parameterized integers with explicit overflow control, orthogonal pointer sizes and explicit const/mut raw‑pointer distinction (`*const T` / `*mut T`, `Ptr with mutability`), type‑level defaults with invariants and `no_default`, `leave` / `leave with`, type capture, fully static error monomorphization, compile‑time type factories, reflection, structured `finally` blocks, systematic UB elimination, optional strict mode, ghost variables, specification tags, named scope cleanup with compile‑time guards, construction validation, lemma functions, fine‑grained effect annotations, deferred contract checking (`@runtime_check`), layout reflection (`layout_of!`), layout aliases (`layout`), proof hints (`@hint`), fine‑grained error accountability (`@must_handle`), tiered diagnostics, implicit invariant propagation, `old()` expressions, fixed‑precision rationals, MMIO types, interrupt vector generation, `@diverges` for deterministic non‑returning functions, first‑class polymorphism (`poly`/`unbox`) with let‑generalization, GADTs with `when` constraints and existential quantification, affine and linear types (`@linear`), codomain keyword with path labels (`@label`), slice patterns, const generics, TAIT, HRTB, generic associated types (GAT), explicit read‑only borrows (`&ro`), nested GADT refinement rules, graded function types with mechanical propagation, Lease modality, ghost value indices, unified grade lattice (value / ghost / const / contract as four channels), I/O effect aliases, audit rules, floating-point overflow control (trap/ieee/saturate), compile-time floating-point exception detection, Two-Phase Borrows, Point-level liveness, Temporary view freeze, Place-level move semantics (partial move with Full/Partial/Moved tracking for structs, arrays, and enums), `where` type equality constraints, generic parameter generality, ASCII-only `\x` in text literals with byte-exact `b"..."`, hard-error escape recovery, three-layer whitespace/BOM semantics, edition-frozen Unicode tables, immutable top-level bindings (`const`, `static`) with no `static mut`, `Global<T, P>` controlled shared state, the `@shared` effect with read/write granularity, and a proof‑only strict‑mode trust boundary (`@comptime_test` is evidence, never a verifier).
 
 ## Design Q&A
 
@@ -3552,7 +3564,7 @@ A: Rust's `Default` is a trait requiring explicit call; Posita's is a type‑lev
 
 **Q: What is the role of `unsafe`? Is Posita "pure safe"?**
 
-A: `unsafe` is confined, requiring `@trusted` with contracts. Strict Mode disallows `unsafe` entirely, making the program pure safe and UB‑free.
+A: `unsafe` is confined, requiring `@trusted` with contracts. Strict Mode disallows `unsafe` entirely, making the program pure safe and UB‑free. In strict mode, `@trusted` boundaries must additionally be discharged by proof, not by testing.
 
 **Q: How do you handle C ABI?**
 
@@ -3572,7 +3584,7 @@ A: File‑based, private by default, no wildcard imports. Dependencies are expli
 
 **Q: How does Posita support formal verification?**
 
-A: Contracts (`requires`/`ensures`), type invariants, loop invariants are verified by SMT solver. In strict mode, all contracts must be proven.
+A: Contracts (`requires`/`ensures`), type invariants, loop invariants are verified by SMT solver. In strict mode, all contracts must be proven. Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time — a refutation harness, not a proof.
 
 **Q: What about linear types and usage counts?**
 
@@ -3580,7 +3592,7 @@ A: Posita provides three complementary mechanisms: `@linear` types forbid implic
 
 **Q: Can I hand‑write proofs in Posita?**
 
-A: Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to validate `@trusted` code against concrete inputs at compile time. For external formal proofs, `@link_proof` can reference Coq/ATS files that are distributed with the package and verified by `capsa`.
+A: Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time. For external formal proofs, `@link_proof` can reference Coq/ATS files that are distributed with the package and verified by `capsa`.
 
 **Q: What are ghost variables?**
 
@@ -3616,7 +3628,7 @@ A: `!` marks calls to `comptime` functions, making compile‑time evaluation exp
 
 **Q: Can `@trusted` functions call each other?**
 
-A: Yes. The entire trust chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must have either `@link_proof` or `@comptime_test`; otherwise compilation fails.
+A: Yes. The entire trust chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must be discharged by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` does not discharge it.
 
 **Q: How are specification and requirements traced?**
 
@@ -3784,7 +3796,7 @@ A: In strict mode, it is a compile‑time error. In non‑strict mode, the compi
 
 **Q: Are `@link_proof` and `@comptime_test` required for all `@trusted` functions?**
 
-A: In strict mode, every `@trusted` function must have either `@link_proof` (referencing an external formal proof) or at least one `@comptime_test` exercising its safety contract. If neither is present, compilation fails.
+A: In strict mode, every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof; if neither is present, compilation fails. `@comptime_test` is not a substitute. It is supplementary evidence: a failing test soundly refutes the contract and blocks the build, but a passing test establishes only that the property held for the tested inputs. A universally quantified obligation is not discharged by any number of existential samples. `@comptime_test` may accompany a proof (as a regression guard and executable documentation) but never replaces it. If no proof is possible, `trusted = true` in `posita.toml` records manual audit; that is a distinct, weaker assurance class and is reported as such.
 
 **Q: How are ambiguous variant names in `@must_handle` resolved?**
 
