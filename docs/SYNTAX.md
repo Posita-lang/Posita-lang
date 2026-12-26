@@ -1,5 +1,5 @@
 # Posita Language Syntax
-Document revision: 2026-12-20 (working draft, not a frozen specification)
+**Document revision:** 2026-12-26 (working draft, not a frozen specification)
 
 > This revision integrates the lexical decisions on `\x` range, escape
 > recovery, and whitespace/BOM handling. Breaking lexical changes:
@@ -14,11 +14,29 @@ Document revision: 2026-12-20 (working draft, not a frozen specification)
 >
 > Raw pointers now carry an explicit mutability: `Ptr<...> with mutability = const | mut`; `*const T` / `*mut T` are sugar; bare `*T` is deprecated as a synonym for `*const T`.
 >
-> Trust-boundary change (this revision): `@comptime_test` no longer discharges the strict-mode `@trusted` proof obligation. Only `@link_proof` or an internal machine-checked proof does. `@comptime_test` is supplementary evidence and a refutation gate. `capsa audit` reports an explicit assurance class — `proven` / `tested` / `manually-audited` — for every `@trusted` obligation, and the latter two are never reported as verified.
+> Trust-boundary change (this revision): `@comptime_test` no longer discharges
+> the strict-mode `@trusted` proof obligation. Only `@link_proof` or an internal
+> machine‑checked proof does. `@comptime_test` is supplementary evidence and a
+> refutation gate. `capsa audit` reports an explicit status — `proven` /
+> `conditional` / `checked-ats` / `unchecked` / `stale` / `failed` /
+> `unsupported` — for every `@trusted` obligation; `tested` and
+> `manually-audited` are non-verifying evidence labels and are never reported
+> as verified.
+>
+> Proof-boundary change (this revision): checked, obligation-bound proofs.
+> A hash never establishes `proven`; only a successful check of the current
+> compiler-generated obligation does. Capsa generates the theorem statement
+> from the current program, and the user supplies only the proof term, which
+> the checker accepts at exactly that type. `sha256=` is removed from
+> `@link_proof` (ignored with a warning during migration); the attribute now
+> takes `system`, `source`, and `theorem`. `capsa build --strict` and
+> `capsa audit` call the same verifier library. The ATS path is narrowed to
+> `checked-ats` and requires `allow_ats = true` in the root policy. See
+> §Checked, Obligation-Bound Proofs.
 
-[!NOTE]
-This document version tracks its own edits. It does not correspond to a language specification release.
-Posita itself is in pre‑alpha; the syntax is under active design and may change without notice.
+> [!NOTE]
+> This document version tracks its own edits. It does not correspond to a language specification release.
+> Posita itself is in pre‑alpha; the syntax is under active design and may change without notice.
 
 ## Design Philosophy
 
@@ -1524,7 +1542,7 @@ If lazy initialization is genuinely required, the standard library provides `Laz
 | `@grades(sec)` | A `Global` may carry a security label; reading a High-labeled global in a Low context is a grade mismatch, declassification requires an explicit downgrade function |
 | `@linear` resources | Hardware handles may be global linear values; `forget`/consume discipline applies. The `Mutex`/`RwLock` guards produced by `Global` are themselves `@linear` |
 | `capsa audit` | Lists every `Global` declaration and its complete access chain (including read/write direction) |
-| Strict Mode | `Global<T, UnsafeCell>` requires `@trusted` plus `@link_proof`/`@comptime_test`, or is forbidden outright |
+| Strict Mode | `Global<T, UnsafeCell>` requires `@trusted` plus a successfully checked `@link_proof` or internal machine‑checked proof (an `@comptime_test` is not sufficient), or is forbidden outright |
 
 **`@grades(sec)` refinement:** In a module under `@grades(sec)`, a `Global` may carry a security label as an additional strategy parameter:
 
@@ -1629,8 +1647,8 @@ The following attributes are not layout‑specific but affect language semantics
 | `@tailrec` | Function | Verifies that all recursive calls are in tail position and enforces tail‑call optimization; compile error if not possible |
 | `@lemma` | Function (lemma provider) | Marks a `comptime` proof helper that returns assertions for the SMT solver |
 | `@apply_lemma(...)` | Function (verification target) | Applies a lemma (by name) to supply the SMT solver with additional assertions during verification of the annotated function |
-| `@trusted` | Function | Establishes a trust boundary for operations the compiler cannot fully verify, including `unsafe` blocks, raw pointer manipulation, `extern "C"` calls, and dynamic dispatch via `dyn Trait` (in strict mode). Requires `requires`/`ensures` contracts. |
-| `@link_proof(path, hash)` | Function (`@trusted`) | References an external formal proof (e.g., Coq/ATS script) and records its SHA‑256 hash, supplementing the verification of `@trusted` code. In strict mode, this is the only artifact that discharges the `@trusted` obligation: every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` is supplementary evidence only and never satisfies this requirement. `capsa audit` verifies the proof file exists and matches the hash. |
+| `@trusted` | Function | Establishes a trust boundary for operations the compiler cannot fully verify, including `unsafe` blocks, raw pointer manipulation, `extern "C"` calls, and dynamic dispatch via `dyn Trait` (in strict mode). Requires `requires`/`ensures` contracts; in strict mode the resulting obligation must be checked successfully. See §Checked, Obligation-Bound Proofs. |
+| `@link_proof(system = "...", source = "...", theorem = "...")` | Function (`@trusted`) | Binds an external formal proof to the current compiler-generated obligation: `system` selects the checker, `source` names a user proof file shipped with the package, and `theorem` names the user-supplied proof term. Capsa generates the theorem statement (`Obligation.v`) from the current program; a hash never establishes `proven` — only a successful check of that obligation does. `sha256=` is removed (ignored with a warning during migration). In strict mode, every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` is supplementary evidence only and never satisfies this requirement. `capsa proof check` runs the checker and `capsa audit` reports the resulting status. See §Checked, Obligation-Bound Proofs. |
 | `@pure` | Function | No side effects; result depends only on arguments. Mutually exclusive with `@shared`. |
 | `@shared(NAME, read)`, `@shared(NAME, write)`, `@shared(NAME, read, write)` | Function | Declares that the function accesses shared mutable state. Names and direction are required in strict mode. Propagates through the call chain. Mutually exclusive with `@pure`; forbidden inside `isolate`. See §Top-level Bindings. |
 | `@io(read)` | Function | May perform input operations |
@@ -1829,13 +1847,13 @@ In strict mode the compiler verifies that effect annotations are consistent acro
 
 ### The `unsafe` Keyword
 
-`unsafe` allows escape hatches (inline assembly, raw pointer manipulation, C FFI). All `unsafe` operations must be encapsulated in an `@trusted` function with `requires`/`ensures` contracts. The compiler trusts these contracts as axioms, and they are auditable via `capsa audit`. In strict mode those axioms must themselves be backed by proof (see `@trusted` Nesting): a trust boundary established by an unproven contract is an assumption, not a guarantee.
+`unsafe` allows escape hatches (inline assembly, raw pointer manipulation, C FFI). All `unsafe` operations must be encapsulated in an `@trusted` function with `requires`/`ensures` contracts. The compiler trusts these contracts as axioms, and they are auditable via `capsa audit`. In strict mode those axioms must themselves be backed by a checked proof of the current generated obligation (see `@trusted` Nesting and §Checked, Obligation-Bound Proofs): a trust boundary established by an unproven contract is an assumption, not a guarantee.
 
 In Strict Mode, `unsafe` blocks are completely forbidden, guaranteeing UB‑free by construction.
 
 ### `@trusted` Nesting
 
-`@trusted` functions may call other `@trusted` functions, but the entire call chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must be discharged by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` does not satisfy this obligation: it is supplementary evidence only, and a passing test says nothing about inputs, states, or paths it did not exercise. If no proof is possible, the dependency must be explicitly marked as `trusted = true` in `posita.toml`, indicating that it has been manually audited; this is a distinct and strictly weaker assurance class, never reported as verified by `capsa audit` or `capsa spec`.
+`@trusted` functions may call other `@trusted` functions, but the entire call chain is tracked by `capsa audit` (see §Status and Dependency Closure). In strict mode, every `@trusted` function must be discharged by a successful check of the current compiler-generated obligation via `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. An unproven dependency makes its callers non-proven. `@comptime_test` does not satisfy this obligation: it is supplementary evidence only, and a passing test says nothing about inputs, states, or paths it did not exercise. If no proof is possible, the dependency must be explicitly marked as `trusted = true` in `posita.toml`, indicating that it has been manually audited; this is a distinct and strictly weaker assurance class, never reported as verified by `capsa audit` or `capsa spec`. Only the root workspace controls that policy.
 
 ### Dynamic Dispatch in Strict Mode
 
@@ -2232,6 +2250,11 @@ This mechanism enforces security and safety boundaries at the module
 level, ensuring that critical code cannot accidentally perform
 restricted I/O or touch shared state outside its policy.
 
+**Only the root workspace controls proof policy.** The root policy fixes
+the checker allowlist, pinned toolchain and `allow_ats`; a dependency
+cannot allowlist its own axioms. Dependency packages must ship their
+proof sources. See §Checked, Obligation-Bound Proofs.
+
 ## Language Versioning and Deprecation
 
 ### Editions
@@ -2293,7 +2316,7 @@ Posita does not support procedural macros or any form of syntax‑level code gen
 
 Violations are detected at compile time and cause a hard error. This guarantees that `comptime` evaluation is purely a deterministic, side‑effect‑free transformation of the source program.
 
-**Proof obligations for generated code:** Code generated by `generate` blocks is subject to the same verification standards as hand‑written code. Any `@trusted` function produced by `generate` must include a corresponding `@link_proof` or internal machine‑checked proof; `@comptime_test` does not discharge it. Otherwise, compilation fails in strict mode.
+**Proof obligations for generated code:** Code generated by `generate` blocks is subject to the same verification standards as hand‑written code. Any `@trusted` function produced by `generate` must include a corresponding `@link_proof` or internal machine‑checked proof whose current generated obligation is checked successfully; `@comptime_test` does not discharge it. Otherwise, compilation fails in strict mode.
 
 ### comptime Blocks
 
@@ -2388,8 +2411,8 @@ def test_trusted_function() {
 
 Test failures cause a compile error, and in that direction the mechanism is sound: a failing test is a genuine counterexample to the contract and must block the build. Test successes, however, establish only that the property held for the tested inputs — an existential fact. They do not, and cannot, discharge a universally quantified proof obligation, no matter how many tests are added. Accordingly:
 
-- `@comptime_test` is **supplementary evidence**, never a verifier. In strict mode it does not satisfy the `@trusted` obligation; only `@link_proof` or an internal machine‑checked proof does.
-- `capsa audit` reports `@comptime_test` coverage alongside, but distinct from, proof status. The assurance class of each `@trusted` obligation is one of `proven` / `tested` / `manually-audited`, and the latter two are never reported as verified.
+- `@comptime_test` is **supplementary evidence**, never a verifier. In strict mode it does not satisfy the `@trusted` obligation; only a successfully checked `@link_proof` obligation or an internal machine‑checked proof does (see §Checked, Obligation-Bound Proofs).
+- `capsa audit` reports `@comptime_test` coverage alongside, but distinct from, proof status. Each `@trusted` obligation receives a status from §Checked, Obligation-Bound Proofs (`proven` / `conditional` / `checked-ats` / `unchecked` / `stale` / `failed` / `unsupported`); `tested` and `manually-audited` are non-verifying evidence labels and are never reported as verified.
 - `@comptime_test` functions may call `@trusted` functions, but only those whose behavior is reproducible inside the `comptime` sandbox; FFI, MMIO, and inline‑assembly paths cannot be exercised this way and must be proven instead.
 - `@comptime_test` functions are stripped from the final binary.
 - Contract‑verification counterexamples can be automatically converted into such tests, which is their primary sound use: a refutation harness, not a confirmation mechanism.
@@ -3324,6 +3347,240 @@ exempt from this check.
 Const generic parameters are inherently exempt, as they are monomorphized
 for each concrete value.
 
+## Checked, Obligation-Bound Proofs
+
+**Core rule.** A hash never establishes `proven`. Only a successful check of the
+current compiler-generated obligation does. The user supplies a proof, never the
+authoritative theorem statement: Capsa generates the statement from the current
+program and makes the checker accept the user's term at exactly that type.
+
+```text
+elaborated function ──> VC generator ──> Obligation.v ─┐
+user proof sources ────────────────────────────────────┼─> Check.v ─> coqc ─> coqchk ─> policy ─> status
+pinned toolchain + root policy ────────────────────────┘
+```
+
+`capsa build --strict` and `capsa audit` must call the same verifier library, so
+they cannot disagree.
+
+### Source Syntax
+
+Syntax here is illustrative.
+
+```posita
+@trusted
+@link_proof(system = "coq", source = "proofs/Inc.v", theorem = "inc_ok")
+def inc(x: Int<32>) -> Int<32>
+    requires x < 2147483647
+    ensures codomain == x + 1
+{ return x + 1; }
+```
+
+`sha256=` is removed; during migration it is ignored with a warning. The
+attribute names a checker (`system`), a user proof source shipped with the
+package (`source`), and the user's proof term (`theorem`). It never names or
+supplies the theorem statement — that statement is generated from the current
+program.
+
+### Obligation Generation
+
+`capsa proof gen` writes a deterministic module for each function:
+
+```coq
+(* GENERATED: PositaGen.pkg_math_inc.Obligation *)
+From Coq Require Import ZArith.
+Open Scope Z_scope.
+Definition goal : Prop :=
+  forall x : Z,
+    -2147483648 <= x <= 2147483647 ->
+    x < 2147483647 ->
+    -2147483648 <= x + 1 <= 2147483647   (* no overflow *)
+    /\ x + 1 = x + 1.                    (* ensures *)
+```
+
+The user writes:
+
+```coq
+From Coq Require Import Lia.
+From PositaGen.pkg_math_inc Require Import Obligation.
+Theorem inc_ok : goal.
+Proof. unfold goal; intros; lia. Qed.
+```
+
+The VC generator consumes the elaborated, typed IR, not source text. It must
+cover:
+
+| Construct | Obligation |
+|---|---|
+| Body | Postcondition on every normal exit |
+| Arithmetic, indexing, panics | Safety conditions under the target and edition semantics |
+| Calls | Prove the callee's `requires`, then assume its `ensures` |
+| Loops | Invariant entry, preservation and exit |
+| Termination | Decreasing measure; if the contract permits divergence, label it `partial` |
+| Generics | Quantify over types; trait laws are hypotheses, and each impl must prove them |
+| Heap and effects | Frame and effect conditions |
+
+**Anything the generator cannot model is `unsupported`.** It is never omitted
+or replaced with `True`.
+
+### Identity and Binding
+
+Two digests are computed over canonical, length-prefixed encodings with domain
+separation.
+
+**`obligation_id`** covers:
+
+- package identity and the fully qualified function instance
+- normalized typed body and contract
+- every referenced item that affects meaning: types, invariants, constants,
+  logic functions and inlined bodies
+- callee signatures and contracts
+- edition, target triple, features/cfg, overflow and panic mode
+- compiler, VC generator and semantic prelude digests
+- the generated `Obligation.v` bytes
+
+**`evidence_id`** covers:
+
+- `obligation_id`
+- every user proof source and the theorem name
+- checker binaries, standard library and proof dependency digests
+- checker flags and the root policy digest
+
+Formatting and comments in Posita source do not affect the IDs. Any semantic
+input does. A callee *body* change need not change the caller's obligation,
+because the caller relies only on the callee contract. It does invalidate the
+callee's evidence, and therefore the caller's aggregate status
+(see §Status and Dependency Closure).
+
+### Checking (Coq/Rocq)
+
+1. Copy all inputs into a fresh staging directory. Hash and check those copies
+   only, which prevents files changing mid-check.
+2. Generate `Obligation.v` from the current program. Never read a committed copy
+   as input.
+3. Compile it, then the user sources, in a sandbox: no network, a clean
+   environment, time and memory limits, and read-only access to everything
+   already built.
+4. In a separate process, compile a Capsa-generated `Check.v`:
+
+   ```coq
+   Require PositaGen.pkg_math_inc.Obligation.
+   Require PositaUser.pkg_math.Inc.
+   Definition posita_check : PositaGen.pkg_math_inc.Obligation.goal
+     := PositaUser.pkg_math.Inc.inc_ok.
+   ```
+
+5. Run `coqchk -o` on the check module and its dependencies.
+6. Reject if the report shows:
+   - any axiom or parameter outside the root allowlist (default: empty), which
+     catches `Admitted`
+   - disabled guard or positivity checking, or type-in-type
+
+Fail closed if the output is unrecognized or the checker version is not on the
+supported list. Logical roots `PositaGen`, `PositaCheck` and `PositaUser` are
+reserved and mapped only by Capsa. User sources may import only declared proof
+files and locked proof libraries. User `_CoqProject` files, load paths and build
+scripts are ignored. Prebuilt `.vo` files are never accepted.
+
+### ATS
+
+ATS does not give the same independent recheck and assumption report, so it gets
+a narrower path:
+
+- Capsa generates the `.sats` signature; the user implements it in `.dats`.
+- Only an AST-allowlisted proof subset is accepted. It excludes `praxi`,
+  `$UNSAFE`, externals, casts, embedded C and unapproved `staload`s.
+- Every recursive proof function needs a termination metric.
+- VCs outside ATS's supported logic are `unsupported`.
+- Success is reported as `checked-ats`, not `proven`. Strict mode accepts it only
+  with `allow_ats = true` in the root policy.
+
+This intentionally tightens the current rule that accepts ATS unconditionally.
+
+### Status and Dependency Closure
+
+| Status | Meaning | Passes strict |
+|---|---|---|
+| `proven` | Current obligation checked, and all dependencies proven | Yes |
+| `conditional` | Local check passed, but relies on allowlisted assumptions or an accepted non-proven dependency | Only if policy permits all of them |
+| `checked-ats` | ATS path passed | Only if enabled |
+| `unchecked` | Checker not run or unavailable | No |
+| `stale` | Recorded IDs differ and no current check has succeeded | No |
+| `failed` | Checker or policy rejected it | No |
+| `unsupported` | Obligation cannot be modeled | No |
+
+Audit walks the call and trait-impl graph. An unproven dependency makes its
+callers non-proven. Recursive groups are accepted together only when all members
+pass and the group's termination obligation (or explicit partial-correctness
+rule) holds. Externs and `assume`s appear by name in every affected result.
+
+Dependency packages must ship their proof sources. **Only the root workspace
+controls policy**; a dependency cannot allowlist its own axioms. The existing
+hash result is renamed to `unchecked`. `tested` (only `@comptime_test` evidence)
+and `manually-audited` (`trusted = true` in `posita.toml`) are non-verifying
+evidence labels: they are reported alongside, but distinct from, status, and are
+never reported as verified. `capsa spec` propagates the same distinction into
+the traceability matrix.
+
+### Records and Commands
+
+`capsa.proof.lock` records function, IDs, toolchain, assumptions and last
+result. **It is a change record, not evidence.** Editing it cannot make
+anything pass.
+
+| Command | Effect |
+|---|---|
+| `capsa proof gen [fn]` | Write obligations for editing |
+| `capsa proof check [fn]` | Run the checker, update the lock |
+| `capsa audit` | Verify all obligations; nonzero exit under strict policy |
+| `capsa audit --no-check` | Inventory only; never prints `proven`; strict exits nonzero |
+
+A local cache keyed by `evidence_id` may reuse results. It must be outside the
+repository and unwritable by proof jobs. `--fresh` bypasses it and is
+recommended for release CI. Remote signed attestations are out of scope for v1.
+
+Example failure:
+
+```text
+math::inc  STALE
+  changed: contract, target (x86_64 → wasm32)
+  recorded obligation 8c1f…, current 41ae…
+  checker: type mismatch at PositaUser.pkg_math.Inc.inc_ok
+  run: capsa proof gen math::inc
+```
+
+### Rollout and Acceptance Tests
+
+1. **Immediately:** rename the existing hash result to `unchecked`. This stops
+   the false claim before anything else ships.
+2. Add the VC generator and Coq pipeline for a small pure, integer subset.
+3. Make strict build and audit require it.
+4. Widen language coverage, then add the ATS path.
+
+Each of these must fail to produce `proven`:
+
+- a proof of `True` or of a different theorem
+- `Admitted`, an added axiom, or disabled kernel checks
+- a change to body, contract, type invariant, constant, target, edition or
+  features
+- a changed or unproven callee
+- a shadowed `PositaGen` module or a planted `.vo`
+- a forged lock entry
+- a missing checker or a timeout
+- an ATS circular proof or `praxi`
+
+### What Is Still Trusted
+
+The elaborator, VC generator, semantic prelude, compiler backend, proof
+checkers, Capsa's verifier and the sandbox remain trusted. This design proves
+the generated obligation, **not** that the VC generator or compiled binary is
+correct, so test the generator differentially against the interpreter or
+compiled code.
+
+A contract can also be checked correctly and still be useless, for example
+`requires false`. Audit should display every trusted contract and warn when it
+can show that a precondition is unsatisfiable.
+
 ## Standard Library Initialization Philosophy
 
 Posita avoids implicit conversions between literals and dynamic containers. Compile‑time functions provide ergonomic initialization. The `...args: T` syntax declares a variadic parameter; inside the function `args` is accessible as a `&[T]` slice.
@@ -3363,7 +3620,7 @@ corresponding `@shared` effect, accessing a `Global` from `@pure` or
 reported with the offending global's name and — at L2 — the full access
 chain from the declaration to the violating site.
 
-**Trust-boundary diagnostics:** `capsa audit` reports every `@trusted` obligation together with its assurance class — `proven` (a `@link_proof` artifact exists and its hash matches, or an internal machine‑checked proof succeeded), `tested` (only `@comptime_test` evidence exists), or `manually-audited` (`trusted = true` in `posita.toml`). The latter two are never reported as verified, and `capsa spec` propagates the same distinction into the traceability matrix.
+**Trust-boundary diagnostics:** `capsa audit` reports every `@trusted` obligation together with its status — `proven` (the current compiler-generated obligation was checked and all dependencies are proven), `conditional` (local check passed but allowlisted assumptions or an accepted non-proven dependency remain), `checked-ats` (ATS path passed), `unchecked` (checker not run or unavailable), `stale` (recorded IDs differ and no current check has succeeded), `failed` (checker or policy rejected it), or `unsupported` (the VC generator cannot model the obligation). A hash match is never reported as `proven`; the existing hash result is `unchecked`. `tested` (`@comptime_test` evidence only) and `manually-audited` (`trusted = true` in `posita.toml`) are non-verifying evidence labels, never reported as verified, and `capsa spec` propagates the same distinction into the traceability matrix.
 
 ## Undefined Behavior Prevention
 
@@ -3384,9 +3641,9 @@ chain from the declaration to the violating site.
 | Non‑terminating recursion | `terminates` clause on functions proves strict decrease of the argument. |
 | Infinite loops at compile time | `comptime` execution bounded by step and memory limits. |
 | Static initialization order | All top-level initializers are compile-time constant expressions: `const`, immutable `static`, and `Global<T, P>` declarations are fully initialized before `main`. Runtime initialization is explicit, through `@init` + `Global<T, Once>`. No initialization-order fiasco exists. |
-| Unverified trust boundary | In strict mode, every `@trusted` obligation must be discharged by `@link_proof` or an internal machine‑checked proof. `@comptime_test` is supplementary evidence only; it cannot convert a tested boundary into a verified one. Manual audit (`trusted = true`) is a distinct, weaker assurance class and is reported as such. |
+| Unverified trust boundary | In strict mode, every `@trusted` obligation must be discharged by a successful check of the current compiler-generated obligation (`@link_proof` or an internal machine‑checked proof), not by a hash, a file's existence, or `@comptime_test` evidence. `@comptime_test` is supplementary evidence only; it cannot convert a tested boundary into a verified one. Manual audit (`trusted = true`) is a distinct, weaker assurance class and is reported as such. |
 
-Strict Mode forbids `unsafe` entirely; all contracts must be statically proven, and every `@trusted` boundary must be discharged by proof, not by testing.
+Strict Mode forbids `unsafe` entirely; all contracts must be statically proven, and every `@trusted` boundary must be discharged by a successful check of the current generated obligation, not by testing or hash matching.
 
 ## Complete Example
 
@@ -3546,7 +3803,7 @@ def main() -> Result<(), AppError> {
 - **From ATS:** The ambition to eliminate runtime errors through static proofs and the practice of encoding invariants in types. ATS2's template system and its removal of GC demonstrate the viability of advanced type systems in resource‑constrained, no‑runtime environments. Posita diverges by separating compile‑time computation (`comptime`) from declarative code generation (`generate`) and replacing explicit proof terms with SMT‑based automation, trading some expressive power for a lower annotation burden and stronger auditability.
 - **From F\*, DML, ATS:** erased value indices — types may mention runtime values with all type-level dependency discharged at compile time (F\*/DML) and invariants encoded in types (ATS).
 
-**Unique to Posita**: bit‑width parameterized integers with explicit overflow control, orthogonal pointer sizes and explicit const/mut raw‑pointer distinction (`*const T` / `*mut T`, `Ptr with mutability`), type‑level defaults with invariants and `no_default`, `leave` / `leave with`, type capture, fully static error monomorphization, compile‑time type factories, reflection, structured `finally` blocks, systematic UB elimination, optional strict mode, ghost variables, specification tags, named scope cleanup with compile‑time guards, construction validation, lemma functions, fine‑grained effect annotations, deferred contract checking (`@runtime_check`), layout reflection (`layout_of!`), layout aliases (`layout`), proof hints (`@hint`), fine‑grained error accountability (`@must_handle`), tiered diagnostics, implicit invariant propagation, `old()` expressions, fixed‑precision rationals, MMIO types, interrupt vector generation, `@diverges` for deterministic non‑returning functions, first‑class polymorphism (`poly`/`unbox`) with let‑generalization, GADTs with `when` constraints and existential quantification, affine and linear types (`@linear`), codomain keyword with path labels (`@label`), slice patterns, const generics, TAIT, HRTB, generic associated types (GAT), explicit read‑only borrows (`&ro`), nested GADT refinement rules, graded function types with mechanical propagation, Lease modality, ghost value indices, unified grade lattice (value / ghost / const / contract as four channels), I/O effect aliases, audit rules, floating-point overflow control (trap/ieee/saturate), compile-time floating-point exception detection, Two-Phase Borrows, Point-level liveness, Temporary view freeze, Place-level move semantics (partial move with Full/Partial/Moved tracking for structs, arrays, and enums), `where` type equality constraints, generic parameter generality, ASCII-only `\x` in text literals with byte-exact `b"..."`, hard-error escape recovery, three-layer whitespace/BOM semantics, edition-frozen Unicode tables, immutable top-level bindings (`const`, `static`) with no `static mut`, `Global<T, P>` controlled shared state, the `@shared` effect with read/write granularity, and a proof‑only strict‑mode trust boundary (`@comptime_test` is evidence, never a verifier).
+**Unique to Posita**: bit‑width parameterized integers with explicit overflow control, orthogonal pointer sizes and explicit const/mut raw‑pointer distinction (`*const T` / `*mut T`, `Ptr with mutability`), type‑level defaults with invariants and `no_default`, `leave` / `leave with`, type capture, fully static error monomorphization, compile‑time type factories, reflection, structured `finally` blocks, systematic UB elimination, optional strict mode, ghost variables, specification tags, named scope cleanup with compile‑time guards, construction validation, lemma functions, fine‑grained effect annotations, deferred contract checking (`@runtime_check`), layout reflection (`layout_of!`), layout aliases (`layout`), proof hints (`@hint`), fine‑grained error accountability (`@must_handle`), tiered diagnostics, implicit invariant propagation, `old()` expressions, fixed‑precision rationals, MMIO types, interrupt vector generation, `@diverges` for deterministic non‑returning functions, first‑class polymorphism (`poly`/`unbox`) with let‑generalization, GADTs with `when` constraints and existential quantification, affine and linear types (`@linear`), codomain keyword with path labels (`@label`), slice patterns, const generics, TAIT, HRTB, generic associated types (GAT), explicit read‑only borrows (`&ro`), nested GADT refinement rules, graded function types with mechanical propagation, Lease modality, ghost value indices, unified grade lattice (value / ghost / const / contract as four channels), I/O effect aliases, audit rules, floating-point overflow control (trap/ieee/saturate), compile-time floating-point exception detection, Two-Phase Borrows, Point-level liveness, Temporary view freeze, Place-level move semantics (partial move with Full/Partial/Moved tracking for structs, arrays, and enums), `where` type equality constraints, generic parameter generality, ASCII-only `\x` in text literals with byte-exact `b"..."`, hard-error escape recovery, three-layer whitespace/BOM semantics, edition-frozen Unicode tables, immutable top-level bindings (`const`, `static`) with no `static mut`, `Global<T, P>` controlled shared state, the `@shared` effect with read/write granularity, and a proof‑only strict‑mode trust boundary (`@comptime_test` is evidence, never a verifier) with checked, obligation‑bound proofs (a hash never establishes `proven`; Capsa generates the statement and checks the user's term at exactly that type).
 
 ## Design Q&A
 
@@ -3564,7 +3821,7 @@ A: Rust's `Default` is a trait requiring explicit call; Posita's is a type‑lev
 
 **Q: What is the role of `unsafe`? Is Posita "pure safe"?**
 
-A: `unsafe` is confined, requiring `@trusted` with contracts. Strict Mode disallows `unsafe` entirely, making the program pure safe and UB‑free. In strict mode, `@trusted` boundaries must additionally be discharged by proof, not by testing.
+A: `unsafe` is confined, requiring `@trusted` with contracts. Strict Mode disallows `unsafe` entirely, making the program pure safe and UB‑free. In strict mode, `@trusted` boundaries must additionally be discharged by a checked proof of the current generated obligation, not by testing.
 
 **Q: How do you handle C ABI?**
 
@@ -3584,7 +3841,7 @@ A: File‑based, private by default, no wildcard imports. Dependencies are expli
 
 **Q: How does Posita support formal verification?**
 
-A: Contracts (`requires`/`ensures`), type invariants, loop invariants are verified by SMT solver. In strict mode, all contracts must be proven. Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time — a refutation harness, not a proof.
+A: Contracts (`requires`/`ensures`), type invariants, loop invariants are verified by SMT solver. In strict mode, all contracts must be proven. Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time — a refutation harness, not a proof. External proofs are obligation-bound: Capsa generates the theorem statement from the current program and checks the user's term against it (see §Checked, Obligation-Bound Proofs).
 
 **Q: What about linear types and usage counts?**
 
@@ -3592,7 +3849,7 @@ A: Posita provides three complementary mechanisms: `@linear` types forbid implic
 
 **Q: Can I hand‑write proofs in Posita?**
 
-A: Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time. For external formal proofs, `@link_proof` can reference Coq/ATS files that are distributed with the package and verified by `capsa`.
+A: Posita provides `@lemma` functions to supply auxiliary assertions that assist the SMT solver, and `@comptime_test` blocks to exercise `@trusted` code against concrete inputs at compile time. For external formal proofs, `@link_proof(system = ..., source = ..., theorem = ...)` names a user proof term; Capsa generates the theorem statement (`Obligation.v`) from the current elaborated, typed IR and makes the checker accept that term at exactly the generated type. `capsa build --strict` and `capsa audit` share the same verifier library, and a hash never establishes `proven`. ATS proofs take the narrower `checked-ats` path, gated by `allow_ats = true` in the root policy. See §Checked, Obligation-Bound Proofs.
 
 **Q: What are ghost variables?**
 
@@ -3628,7 +3885,7 @@ A: `!` marks calls to `comptime` functions, making compile‑time evaluation exp
 
 **Q: Can `@trusted` functions call each other?**
 
-A: Yes. The entire trust chain is tracked by `capsa audit`. In strict mode, every `@trusted` function must be discharged by `@link_proof` or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` does not discharge it.
+A: Yes. The entire trust chain is tracked by `capsa audit`, which walks the call and trait-impl graph: an unproven dependency makes its callers non-proven, and recursive groups are accepted together only when all members pass and the group's termination obligation (or an explicit partial-correctness rule) holds. In strict mode, every `@trusted` function must be discharged by a checked `@link_proof` obligation or an internal machine‑checked proof; otherwise compilation fails. `@comptime_test` does not discharge it. See §Checked, Obligation-Bound Proofs.
 
 **Q: How are specification and requirements traced?**
 
@@ -3796,7 +4053,11 @@ A: In strict mode, it is a compile‑time error. In non‑strict mode, the compi
 
 **Q: Are `@link_proof` and `@comptime_test` required for all `@trusted` functions?**
 
-A: In strict mode, every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof; if neither is present, compilation fails. `@comptime_test` is not a substitute. It is supplementary evidence: a failing test soundly refutes the contract and blocks the build, but a passing test establishes only that the property held for the tested inputs. A universally quantified obligation is not discharged by any number of existential samples. `@comptime_test` may accompany a proof (as a regression guard and executable documentation) but never replaces it. If no proof is possible, `trusted = true` in `posita.toml` records manual audit; that is a distinct, weaker assurance class and is reported as such.
+A: In strict mode, every `@trusted` function must be accompanied by `@link_proof` or an internal machine‑checked proof, and the current compiler-generated obligation must be checked successfully; if that check has not succeeded (status `unchecked`, `stale`, `failed`, or `unsupported`), compilation fails. `@comptime_test` is not a substitute. It is supplementary evidence: a failing test soundly refutes the contract and blocks the build, but a passing test establishes only that the property held for the tested inputs. A universally quantified obligation is not discharged by any number of existential samples — nor by a hash. `@comptime_test` may accompany a proof (as a regression guard and executable documentation) but never replaces it. If no proof is possible, `trusted = true` in `posita.toml` records manual audit; that is a distinct, weaker assurance class and is reported as such. `capsa audit` reports the full status set and walks the dependency closure, so an unproven callee also blocks its callers. See §Checked, Obligation-Bound Proofs.
+
+**Q: Does a matching `sha256=` hash prove a `@trusted` function?**
+
+A: No. A hash never establishes `proven`; only a successful check of the current compiler-generated obligation does. `sha256=` has been removed from `@link_proof` (ignored with a warning during migration). Capsa generates the theorem statement from the current program, so a proof of `True`, a proof of a different theorem, or a proof checked against a stale obligation is rejected. See §Checked, Obligation-Bound Proofs.
 
 **Q: How are ambiguous variant names in `@must_handle` resolved?**
 
